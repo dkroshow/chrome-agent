@@ -352,6 +352,14 @@ async def _launch_browser(
                 "--disable-renderer-backgrounding",
                 "--disable-background-timer-throttling",
             ])
+            # Name the window itself, which pages cannot see (the in-page
+            # border can be): how a person tells it from their own Chrome.
+            if not any(a.startswith("--window-name") for a in extra_args or []):
+                if resolved is None:
+                    label = "chrome-agent"
+                else:
+                    label = resolved.name or os.path.basename(resolved.path)
+                args.append(f"--window-name=\U0001F916 {label} (agent)")
         if extra_args:
             args.extend(extra_args)
 
