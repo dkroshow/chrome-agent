@@ -251,3 +251,13 @@ async def test_cleanup_preserves_active_dirs(tmp_path):
     finally:
         os.kill(result.pid, signal.SIGTERM)
         await asyncio.sleep(0.5)
+
+
+def test_background_only_refuses_headless():
+    """A headless browser gets no supervisor, so it could not keep its tabs
+    visible; catches a headless launch that claims to be background-only.
+    """
+    from chrome_agent.launcher import launch_browser
+
+    with pytest.raises(ValueError, match="background-only"):
+        asyncio.run(launch_browser(headless=True, background_only=True))

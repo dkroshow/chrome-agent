@@ -860,3 +860,143 @@ def test_protocol_cache_is_skipped_without_a_version(monkeypatch):
     from chrome_agent import cli
 
     assert cli._protocol_cache_path(browser_version="", kind="commands") is None
+
+
+@pytest.mark.parametrize("method,params,refused", [
+    ("Page.bringToFront", None, True),
+    ("Target.activateTarget", {"targetId": "X"}, True),
+    ("Target.createTarget", {"url": "about:blank"}, True),
+    ("Target.createTarget", {"url": "about:blank", "background": False}, True),
+    ("Target.createTarget", {"url": "about:blank", "background": True}, False),
+    ("Target.createTarget", {"url": "about:blank", "focus": False}, False),
+    ("Page.navigate", {"url": "https://example.com/"}, False),
+])
+def test_background_only_refuses_exactly_the_window_raising_calls(method, params, refused):
+    """Catches a window-raising call let through (focus theft) or a quiet call refused."""
+    from chrome_agent.cli import _raising_call_refusal
+
+    assert (_raising_call_refusal(method, params, "bg-01") is not None) is refused
+
+
+def test_background_only_one_shot_refuses_before_connecting(monkeypatch, capsys):
+    """A one-shot to a background-only instance refuses Page.bringToFront without
+    touching the browser. Catches the guard not being wired into the one-shot path.
+    """
+    import asyncio
+
+    from chrome_agent import cli
+    from chrome_agent.registry import InstanceInfo
+
+    monkeypatch.setattr(
+        "chrome_agent.registry.resolve_instance_name",
+        lambda name_or_pattern, registry_path=None: name_or_pattern,
+    )
+    monkeypatch.setattr(
+        "chrome_agent.registry.lookup",
+        lambda instance_name, registry_path=None: InstanceInfo(
+            name=instance_name, port=1, pid=1, browser_version="test", background_only=True,
+        ),
+    )
+
+    def connected(**_):
+        raise AssertionError("the one-shot connected to the browser")
+
+    monkeypatch.setattr("chrome_agent.cdp_client.get_ws_url", connected)
+
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(cli._run_cdp_one_shot(
+            instance_name="bg-01", method="Page.bringToFront", params_str=None,
+            target_spec=None, target_by=None,
+        ))
+    assert exc_info.value.code == 1
+    assert "background-only" in capsys.readouterr().err
+
+
+_FIRST_SIGHT = "<script>window.__first = [document.visibilityState, document.hasFocus()]</script>"
+
+
+@pytest.mark.parametrize("supervised", [True, False])
+def test_background_only_site_never_loads_hidden(browser_session, monkeypatch, capsys, supervised):
+    """A background-only one-shot Target.createTarget loads the site only once
+    its tab shows as visible and focused; without the supervisor keeping tabs
+    visible it refuses and nothing loads.
+
+    Catches the site-visible failure: a page whose first script sees itself
+    hidden or unfocused (a site can report that). Headless background tabs start
+    hidden, so a create that loaded the URL straight away would fail both cases.
+    """
+    import asyncio
+    import contextlib
+    from urllib.parse import quote
+
+    from chrome_agent import cli
+    from chrome_agent.cdp_client import CDPClient, get_ws_url
+    from chrome_agent.registry import InstanceInfo
+    from chrome_agent.supervisor import _supervise_connection
+
+    port = browser_session.port
+    url = "data:text/html," + quote(_FIRST_SIGHT)
+    monkeypatch.setattr(
+        "chrome_agent.registry.resolve_instance_name",
+        lambda name_or_pattern, registry_path=None: name_or_pattern,
+    )
+    monkeypatch.setattr(
+        "chrome_agent.registry.lookup",
+        lambda instance_name, registry_path=None: InstanceInfo(
+            name=instance_name, port=port, pid=browser_session.pid,
+            browser_version="test", background_only=True,
+        ),
+    )
+
+    async def pages():
+        async with CDPClient(ws_url=get_ws_url(port=port, target_type="browser")) as cdp:
+            return [t for t in (await cdp.send(method="Target.getTargets"))["targetInfos"]
+                    if t["type"] == "page"]
+
+    async def first_sight(target_id):
+        async with CDPClient(ws_url=get_ws_url(port=port, target_type="browser")) as cdp:
+            session = (await cdp.send(
+                method="Target.attachToTarget", params={"targetId": target_id, "flatten": True},
+            ))["sessionId"]
+            try:
+                for _ in range(50):
+                    value = (await cdp.send(
+                        method="Runtime.evaluate",
+                        params={"expression": "JSON.stringify(window.__first || null)", "returnByValue": True},
+                        session_id=session,
+                    ))["result"]["value"]
+                    if json.loads(value):
+                        return json.loads(value)
+                    await asyncio.sleep(0.1)
+            finally:
+                await cdp.send(method="Target.closeTarget", params={"targetId": target_id})
+
+    async def scenario():
+        supervisor = None
+        if supervised:
+            supervisor = asyncio.create_task(_supervise_connection(
+                port=port, draw_border=False, source=None, background_only=True,
+            ))
+            await asyncio.sleep(0.5)
+        try:
+            await cli._run_cdp_one_shot(
+                instance_name="bg-01", method="Target.createTarget",
+                params_str=json.dumps({"url": url, "background": True}),
+                target_spec=None, target_by=None,
+            )
+            return await first_sight(json.loads(capsys.readouterr().out)["targetId"])
+        finally:
+            if supervisor:
+                supervisor.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await supervisor
+
+    before = asyncio.run(pages())
+    if supervised:
+        assert asyncio.run(scenario()) == ["visible", True]
+    else:
+        with pytest.raises(SystemExit) as exc_info:
+            asyncio.run(scenario())
+        assert exc_info.value.code == 1
+        assert "never showed as visible" in capsys.readouterr().err
+        assert asyncio.run(pages()) == before, "a tab was left behind or the site was loaded"

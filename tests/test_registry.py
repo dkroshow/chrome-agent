@@ -54,6 +54,16 @@ def test_register_and_lookup(tmp_path):
     assert looked_up.alive is True
 
 
+def test_background_only_survives_the_registry(tmp_path):
+    """One-shots read the mode back from the registry; catches it being lost after launch."""
+    reg_path = str(tmp_path / "registry.json")
+    register(
+        working_dir="/home/user/quiet", pid=os.getpid(), browser_version="Chrome/154",
+        user_data_dir=str(tmp_path / "session"), registry_path=reg_path, background_only=True,
+    )
+    assert lookup("quiet-01", registry_path=reg_path).background_only is True
+
+
 def _dead_pid() -> int:
     """A PID guaranteed not to be running (spawned, then reaped)."""
     import subprocess

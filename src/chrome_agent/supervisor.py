@@ -1,7 +1,7 @@
 """Per-instance supervisor for chrome-agent.
 
 A detached process spawned per headed launch that holds a browser-level CDP
-connection open for the browser's lifetime. It does two jobs:
+connection open for the browser's lifetime. It does up to three jobs:
 
 1. **Lifecycle** -- when the connection drops (the window/browser is closed,
    crashes, or is shut down), it removes the instance from the registry and
@@ -16,6 +16,14 @@ connection open for the browser's lifetime. It does two jobs:
    ``Page.addScriptToEvaluateOnNewDocument`` re-runs the overlay on every new
    document, but only while the registering connection is alive -- hence the
    same long-lived process.
+
+3. **Background-only** (``launch --background-only``) -- every tab, current and
+   future, gets ``Emulation.setFocusEmulationEnabled``, so its page sees itself
+   visible and focused and keeps rendering, even as an inactive tab in a window
+   behind other apps. Focus emulation lasts only while this connection holds
+   the session -- hence, again, this process. It lands a moment after a tab is
+   created, so a site must be loaded only once its tab shows as visible; the
+   one-shot ``Target.createTarget`` does that (see cli._create_target_quietly).
 
 The border is page-observable (a host element in the DOM + a modified
 ``document.title``), so it is suppressed under a fingerprint profile; the
@@ -135,22 +143,36 @@ async def _setup_session(cdp: CDPClient, session_id: str, source: str) -> None:
         pass  # tab may close mid-setup; the guard keeps running for other tabs
 
 
+async def _keep_visible(cdp: CDPClient, session_id: str) -> None:
+    """Make a page see itself visible and focused while this session lives."""
+    try:
+        await cdp.send(
+            method="Emulation.setFocusEmulationEnabled",
+            params={"enabled": True},
+            session_id=session_id,
+        )
+    except Exception:
+        pass  # tab may close mid-setup
+
+
 async def _supervise_connection(
-    *, port: int, draw_border: bool, source: str | None
+    *, port: int, draw_border: bool, source: str | None, background_only: bool = False
 ) -> None:
     """Hold one browser-level CDP connection until it drops.
 
-    Connects, and (when ``draw_border`` and ``source`` are set) installs the
-    window border on every current and future page target, then blocks until the
-    connection drops. Returns when disconnected; raises if the connect itself
-    fails. Caller decides whether a drop means the browser closed (retire) or was
-    a transient blip (reconnect).
+    Connects, and installs the window border (when ``draw_border`` and
+    ``source`` are set) and focus emulation (when ``background_only``) on every
+    current and future page target, then blocks until the connection drops.
+    Returns when disconnected; raises if the connect itself fails. Caller
+    decides whether a drop means the browser closed (retire) or was a transient
+    blip (reconnect).
     """
     browser_ws = get_ws_url(port=port, target_type="browser")
     cdp = CDPClient(ws_url=browser_ws)
     await cdp.connect()
 
-    if draw_border and source is not None:
+    border_source = source if draw_border else None
+    if border_source is not None or background_only:
         loop = asyncio.get_event_loop()
         handled: set[str] = set()
 
@@ -160,7 +182,10 @@ async def _supervise_connection(
             if info.get("type") != "page" or not session_id or session_id in handled:
                 return
             handled.add(session_id)
-            loop.create_task(_setup_session(cdp, session_id, source))
+            if background_only:
+                loop.create_task(_keep_visible(cdp, session_id))
+            if border_source is not None:
+                loop.create_task(_setup_session(cdp, session_id, border_source))
 
         cdp.on(event="Target.attachedToTarget", callback=on_attached)
 
@@ -204,7 +229,8 @@ async def _browser_gone(port: int) -> bool:
 
 
 async def run_supervisor(
-    *, port: int, name: str, registry_path: str | None = None, draw_border: bool = True
+    *, port: int, name: str, registry_path: str | None = None, draw_border: bool = True,
+    background_only: bool = False,
 ) -> None:
     """Supervise a launched browser until it actually closes.
 
@@ -232,7 +258,9 @@ async def run_supervisor(
 
     while True:
         try:
-            await _supervise_connection(port=port, draw_border=draw_border, source=source)
+            await _supervise_connection(
+                port=port, draw_border=draw_border, source=source, background_only=background_only,
+            )
         except Exception:
             # A failed (re)connect or a mid-stream CDP error lands here; fall
             # through to the liveness check to decide retire-vs-reconnect.
@@ -250,13 +278,14 @@ async def run_supervisor(
 
 
 def spawn_supervisor(
-    *, port: int, name: str, registry_path: str, draw_border: bool
+    *, port: int, name: str, registry_path: str, draw_border: bool, background_only: bool = False
 ) -> subprocess.Popen:
     """Spawn the detached per-instance supervisor process for a launched browser."""
     return subprocess.Popen(
         [
             sys.executable, "-m", "chrome_agent.supervisor",
             str(port), name, registry_path, "1" if draw_border else "0",
+            "1" if background_only else "0",
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -264,17 +293,19 @@ def spawn_supervisor(
 
 
 def main() -> None:
-    """Entry point: `python -m chrome_agent.supervisor PORT NAME REGISTRY_PATH DRAW_BORDER`."""
-    if len(sys.argv) < 5:
-        print("usage: python -m chrome_agent.supervisor PORT NAME REGISTRY_PATH DRAW_BORDER", file=sys.stderr)
+    """Entry point: `python -m chrome_agent.supervisor PORT NAME REGISTRY_PATH DRAW_BORDER BACKGROUND_ONLY`."""
+    if len(sys.argv) < 6:
+        print("usage: python -m chrome_agent.supervisor PORT NAME REGISTRY_PATH DRAW_BORDER BACKGROUND_ONLY", file=sys.stderr)
         sys.exit(2)
     port = int(sys.argv[1])
     name = sys.argv[2]
     registry_path = sys.argv[3]
     draw_border = sys.argv[4] == "1"
+    background_only = sys.argv[5] == "1"
     try:
         asyncio.run(run_supervisor(
             port=port, name=name, registry_path=registry_path, draw_border=draw_border,
+            background_only=background_only,
         ))
     except KeyboardInterrupt:
         pass

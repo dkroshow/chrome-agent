@@ -192,7 +192,7 @@ An attach session **exits on its own once it has outlived its purpose** -- when 
 
 ```
 chrome-agent launch [--headless] [--fingerprint PATH] [--port PORT] [--no-window-border]
-                    [--profile NAME | --profile-dir PATH]
+                    [--profile NAME | --profile-dir PATH] [--background-only]
 chrome-agent profiles [list | path [NAME] | clone SOURCE NEW | remove NAME --yes]
 chrome-agent login-check (<instance> | --profile NAME | --profile-dir PATH) --site URL (--probe FILE | --probe-expr JS) [--timeout S]
 chrome-agent login       (same options; default timeout 600 s)
@@ -272,6 +272,24 @@ chrome-agent login --profile work --site https://app.example.com/ --probe probe.
 - **`login`** opens the site in a visible tab and polls only that tab, only while it is on the site's own host, so a sign-in ceremony on an identity provider's pages is never disturbed. It refuses an instance that was launched headless (exit `3`); for an instance started by an older chrome-agent this is read from the process command line, which is best effort and unavailable on Windows.
 - **Credentials.** These commands never read, store or log passwords, codes or cookies. A person signs in through the window. If a one-time code has to be relayed by an agent, type it with `Input.insertText` like any other input; keep it out of files and logs.
 - The target site is named with `--site` because `--url` is already the global tab selector.
+
+## Background-Only Browsers
+
+For a visible browser that does its work behind the person's own apps and never comes to the front:
+
+```bash
+chrome-agent launch --profile work --background-only
+```
+
+- **Every tab looks visible and focused to its page**, and keeps rendering, even when it is not the active tab and its window is behind other apps. The instance's supervisor turns on `Emulation.setFocusEmulationEnabled` for every tab, current and future.
+- **One-shots refuse the calls that raise the window**: `Page.bringToFront`, `Target.activateTarget`, and `Target.createTarget` without `"background": true`. The error names the quiet alternative.
+- **`Target.createTarget` with a URL loads the site only once the tab shows as visible.** It opens the tab blank, waits until its page reports `visible`, then navigates, so the site never sees a hidden or unfocused page. If the tab never shows as visible (the supervisor is not running), it is closed and nothing loads.
+- **Starting the browser still brings it forward once.** macOS activates a newly started app, and `open -g` does not stop it. Start the browser once and keep it running.
+- **Keep the window normal, behind other apps.** The mode starts Chrome with `--disable-backgrounding-occluded-windows`, `--disable-renderer-backgrounding` and `--disable-background-timer-throttling`. Measured on macOS 15: a normal window behind other apps renders at full speed, even with the screen locked; a minimized one drops to about one frame per second while the screen is locked.
+- **Only chrome-agent's one-shots are guarded.** A tool with its own CDP client follows the same rules: create at `about:blank` with `"background": true`, wait for `document.visibilityState === "visible"`, then navigate; never call the raising methods; never use `/json/new`, which always opens a tab in front.
+- `login` still opens a visible tab on purpose, for a person to sign in. `--background-only` cannot be combined with `--headless`, which has no window to keep out of the way.
+
+The server learns nothing from the mode itself: the request headers are the same as a foreground tab's. What a page could report -- `document.visibilityState`, `document.hasFocus()`, visibility and focus events, frame rate, timer throttling -- reads as a normal foreground tab.
 
 ## Interacting with Elements
 

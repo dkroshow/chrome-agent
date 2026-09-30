@@ -240,6 +240,7 @@ def _print_static_usage() -> None:
     print("Operational commands:")
     print("  launch [--port PORT] [--fingerprint PATH] [--headless] [--no-window-border] [-- CHROME_ARGS]  Launch Chrome")
     print("         [--profile NAME | --profile-dir PATH]           Keep logins: use a persistent profile")
+    print("         [--background-only]                             Tabs never raise the window; pages always look visible")
     print("  profiles [list | path [NAME] | clone SOURCE NEW | remove NAME --yes]  Manage persistent named profiles")
     print("  login-check (<instance> | --profile NAME | --profile-dir PATH) --site URL (--probe FILE | --probe-expr JS)")
     print("                                                         Is the site signed in? exit 0 yes, 2 needs login, 3 error")
@@ -290,6 +291,7 @@ async def _run_launch(args: list[str]) -> None:
     headless = False
     port_override = None
     window_border = True
+    background_only = False
     extra_args = []
     i = 0
     while i < len(args):
@@ -312,6 +314,9 @@ async def _run_launch(args: list[str]) -> None:
         elif args[i] == "--no-window-border":
             window_border = False
             i += 1
+        elif args[i] == "--background-only":
+            background_only = True
+            i += 1
         elif args[i] == "--port" and i + 1 < len(args):
             try:
                 port_override = int(args[i + 1])
@@ -332,8 +337,9 @@ async def _run_launch(args: list[str]) -> None:
             window_border=window_border,
             profile=profile,
             profile_dir=profile_dir,
+            background_only=background_only,
         )
-    except (BrowserNotFoundError, ProfileError, RuntimeError, TimeoutError) as exc:
+    except (BrowserNotFoundError, ProfileError, RuntimeError, TimeoutError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 
@@ -351,6 +357,8 @@ async def _run_launch(args: list[str]) -> None:
             "pid": result.pid,
             "browser_version": result.browser_version,
         }
+        if result.background_only:
+            payload["background_only"] = True
         if result.persistent:
             payload["profile"] = result.profile
             payload["profile_dir"] = result.user_data_dir
@@ -873,6 +881,78 @@ def _run_cleanup() -> None:
         print("No stale instances found")
 
 
+def _raising_call_refusal(method: str, params: dict | None, instance: str) -> str | None:
+    """Why a background-only instance refuses this call, or None to send it.
+
+    These are the CDP calls that bring the browser window in front of the
+    person's apps (Chromium: default ``Target.createTarget`` focuses the new tab
+    and its window; ``Page.bringToFront`` and ``Target.activateTarget`` call
+    ``ActivateContents``, which activates the window).
+    """
+    if method in ("Page.bringToFront", "Target.activateTarget"):
+        return (
+            f"{method} brings the window in front of other apps, and {instance} is "
+            "background-only. Its tabs already look visible and focused to their "
+            "pages: work in the tab directly (pick it with --target or --url)."
+        )
+    if method == "Target.createTarget":
+        params = params or {}
+        if params.get("background") is not True and params.get("focus") is not False:
+            return (
+                f"Target.createTarget without \"background\": true brings the window in "
+                f"front of other apps, and {instance} is background-only. Add "
+                "\"background\": true; the new tab still looks visible and focused to its page."
+            )
+    return None
+
+
+# How long a background-only tab may take to show as visible (the supervisor
+# turns on its focus emulation) before the site is loaded into it.
+_VISIBLE_TIMEOUT = 5.0
+
+
+class QuietOpenError(RuntimeError):
+    """A background-only tab never showed as visible, so the site was not loaded."""
+
+
+async def _create_target_quietly(cdp, params: dict) -> dict:
+    """``Target.createTarget`` for a background-only instance.
+
+    Opens the tab blank, waits until its page shows as visible (the
+    supervisor's focus emulation has landed), and only then loads the URL, so
+    the site never runs in a hidden or unfocused tab. If the tab never shows
+    as visible, it is closed without the site ever loading.
+    """
+    target_id = (await cdp.send(
+        method="Target.createTarget", params={**params, "url": "about:blank"},
+    ))["targetId"]
+    session_id = (await cdp.send(
+        method="Target.attachToTarget", params={"targetId": target_id, "flatten": True},
+    ))["sessionId"]
+    try:
+        deadline = asyncio.get_running_loop().time() + _VISIBLE_TIMEOUT
+        while (await cdp.send(
+            method="Runtime.evaluate",
+            params={"expression": "document.visibilityState", "returnByValue": True},
+            session_id=session_id,
+        ))["result"]["value"] != "visible":
+            if asyncio.get_running_loop().time() > deadline:
+                await cdp.send(method="Target.closeTarget", params={"targetId": target_id})
+                raise QuietOpenError(
+                    "the new tab never showed as visible, so the site was not loaded and "
+                    "the tab was closed; the instance's supervisor may not be running "
+                    "(relaunch the browser with --background-only)"
+                )
+            await asyncio.sleep(0.05)
+        await cdp.send(method="Page.navigate", params={"url": params["url"]}, session_id=session_id)
+    finally:
+        try:
+            await cdp.send(method="Target.detachFromTarget", params={"sessionId": session_id})
+        except Exception:
+            pass
+    return {"targetId": target_id}
+
+
 async def _run_cdp_one_shot(
     instance_name: str | None,
     method: str,
@@ -899,7 +979,6 @@ async def _run_cdp_one_shot(
         except (AmbiguousInstanceError, InstanceNotFoundError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             sys.exit(1)
-        port = info.port
     else:
         # Default instance resolution: auto-select single live instance
         from .registry import enumerate_instances
@@ -912,7 +991,8 @@ async def _run_cdp_one_shot(
             names = ", ".join(i.name for i in live)
             print(f"Error: multiple instances running. Specify one: {names}", file=sys.stderr)
             sys.exit(1)
-        port = live[0].port
+        info = live[0]
+    port = info.port
 
     # Parse params
     params = None
@@ -926,6 +1006,12 @@ async def _run_cdp_one_shot(
             print("Error: parameters must be a JSON object", file=sys.stderr)
             sys.exit(1)
 
+    if info.background_only:
+        refusal = _raising_call_refusal(method, params, info.name)
+        if refusal:
+            print(f"Error: {refusal}", file=sys.stderr)
+            sys.exit(1)
+
     # Connect to browser-level WebSocket
     try:
         browser_ws_url = get_ws_url(port=port, target_type="browser")
@@ -935,6 +1021,10 @@ async def _run_cdp_one_shot(
 
     try:
         async with CDPClient(ws_url=browser_ws_url) as cdp:
+            if info.background_only and method == "Target.createTarget" and (params or {}).get("url") not in (None, "", "about:blank"):
+                print(json.dumps(await _create_target_quietly(cdp, params), indent=2))
+                return
+
             # Resolve target
             targets_result = await cdp.send(method="Target.getTargets")
             page_targets = sorted(
@@ -983,7 +1073,7 @@ async def _run_cdp_one_shot(
     except CDPError as exc:
         print(f"CDP error {exc.code}: {exc.message}", file=sys.stderr)
         sys.exit(1)
-    except ConnectionError as exc:
+    except (ConnectionError, QuietOpenError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 
