@@ -22,8 +22,8 @@ connection open for the browser's lifetime. It does up to three jobs:
    visible and focused and keeps rendering, even as an inactive tab in a window
    behind other apps. Focus emulation lasts only while this connection holds
    the session -- hence, again, this process. It lands a moment after a tab is
-   created, so a site must be loaded only once its tab shows as visible; the
-   one-shot ``Target.createTarget`` does that (see cli._create_target_quietly).
+   created, so a site must be loaded only once its tab shows as visible;
+   ``background.create_target_quietly`` does that.
 
 The border is page-observable (a host element in the DOM + a modified
 ``document.title``), so it is suppressed under a fingerprint profile; the

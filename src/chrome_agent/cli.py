@@ -906,53 +906,6 @@ def _raising_call_refusal(method: str, params: dict | None, instance: str) -> st
     return None
 
 
-# How long a background-only tab may take to show as visible (the supervisor
-# turns on its focus emulation) before the site is loaded into it.
-_VISIBLE_TIMEOUT = 5.0
-
-
-class QuietOpenError(RuntimeError):
-    """A background-only tab never showed as visible, so the site was not loaded."""
-
-
-async def _create_target_quietly(cdp, params: dict) -> dict:
-    """``Target.createTarget`` for a background-only instance.
-
-    Opens the tab blank, waits until its page shows as visible (the
-    supervisor's focus emulation has landed), and only then loads the URL, so
-    the site never runs in a hidden or unfocused tab. If the tab never shows
-    as visible, it is closed without the site ever loading.
-    """
-    target_id = (await cdp.send(
-        method="Target.createTarget", params={**params, "url": "about:blank"},
-    ))["targetId"]
-    session_id = (await cdp.send(
-        method="Target.attachToTarget", params={"targetId": target_id, "flatten": True},
-    ))["sessionId"]
-    try:
-        deadline = asyncio.get_running_loop().time() + _VISIBLE_TIMEOUT
-        while (await cdp.send(
-            method="Runtime.evaluate",
-            params={"expression": "document.visibilityState", "returnByValue": True},
-            session_id=session_id,
-        ))["result"]["value"] != "visible":
-            if asyncio.get_running_loop().time() > deadline:
-                await cdp.send(method="Target.closeTarget", params={"targetId": target_id})
-                raise QuietOpenError(
-                    "the new tab never showed as visible, so the site was not loaded and "
-                    "the tab was closed; the instance's supervisor may not be running "
-                    "(relaunch the browser with --background-only)"
-                )
-            await asyncio.sleep(0.05)
-        await cdp.send(method="Page.navigate", params={"url": params["url"]}, session_id=session_id)
-    finally:
-        try:
-            await cdp.send(method="Target.detachFromTarget", params={"sessionId": session_id})
-        except Exception:
-            pass
-    return {"targetId": target_id}
-
-
 async def _run_cdp_one_shot(
     instance_name: str | None,
     method: str,
@@ -962,6 +915,7 @@ async def _run_cdp_one_shot(
 ) -> None:
     """Send a single CDP command via browser-level WS + Target.attachToTarget."""
     from .attach import AmbiguousTargetError, TargetNotFoundError
+    from .background import QuietOpenError, create_target_quietly
     from .cdp_client import CDPClient, get_ws_url
     from .errors import CDPError
 
@@ -1022,7 +976,7 @@ async def _run_cdp_one_shot(
     try:
         async with CDPClient(ws_url=browser_ws_url) as cdp:
             if info.background_only and method == "Target.createTarget" and (params or {}).get("url") not in (None, "", "about:blank"):
-                print(json.dumps(await _create_target_quietly(cdp, params), indent=2))
+                print(json.dumps({"targetId": await create_target_quietly(cdp, params)}, indent=2))
                 return
 
             # Resolve target
