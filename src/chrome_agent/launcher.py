@@ -389,11 +389,14 @@ async def _launch_browser(
         # "before" set while its clone looks new.
         mains_before = chrome_main_pids()
         clones_before = code_sign_clone_snapshot()
+        # Its own session: the browser outlives the caller, including a
+        # harness that kills a finished command's whole process group.
         process = subprocess.Popen(
             args,
             stdout=subprocess.DEVNULL,
             stderr=stderr_file,
             env=env,
+            start_new_session=True,
         )
         process.stderr = stderr_file
         # Capture the process's start-time identity token immediately, while the
