@@ -275,22 +275,18 @@ chrome-agent login --profile work --site https://app.example.com/ --probe probe.
 
 ## Background-Only Browsers
 
-For a visible browser that does its work behind the person's own apps and never comes to the front:
+A visible browser that works behind the person's apps and never comes to the front:
 
 ```bash
 chrome-agent launch --profile work --background-only
 ```
 
-- **Every tab looks visible and focused to its page**, and keeps rendering, even when it is not the active tab and its window is behind other apps. The instance's supervisor turns on `Emulation.setFocusEmulationEnabled` for every tab, current and future.
-- **One-shots refuse the calls that raise the window**: `Page.bringToFront`, `Target.activateTarget`, and `Target.createTarget` without `"background": true`. The error names the quiet alternative.
-- **`Target.createTarget` with a URL loads the site only once the tab shows as visible.** It opens the tab blank, waits until its page reports `visible`, then navigates, so the site never sees a hidden or unfocused page. If the tab never shows as visible (the supervisor is not running), it is closed and nothing loads.
-- **Its window is named** `🤖 <profile> (agent)` (Chrome's own `--window-name`), so a person can tell it from their own Chrome in the Window menu, Mission Control and window switching. Pages cannot see this name, unlike the in-page border; pass `-- --window-name=...` to choose another.
-- **Starting the browser still brings it forward once.** macOS activates a newly started app, and `open -g` does not stop it. Start the browser once and keep it running.
-- **Keep the window normal, behind other apps.** The mode starts Chrome with `--disable-backgrounding-occluded-windows`, `--disable-renderer-backgrounding` and `--disable-background-timer-throttling`. Measured on macOS 15: a normal window behind other apps renders at full speed, even with the screen locked; a minimized one drops to about one frame per second while the screen is locked.
-- **Only chrome-agent's one-shots are guarded.** A tool with its own CDP client opens tabs with `chrome_agent.background.create_target_quietly(cdp, {"url": ..., "background": True})`, which does the same blank-then-visible-then-load steps, never calls the raising methods, and never uses `/json/new`, which always opens a tab in front.
-- `login` still opens a visible tab on purpose, for a person to sign in. `--background-only` cannot be combined with `--headless`, which has no window to keep out of the way.
-
-The server learns nothing from the mode itself: the request headers are the same as a foreground tab's. What a page could report -- `document.visibilityState`, `document.hasFocus()`, visibility and focus events, frame rate, timer throttling -- reads as a normal foreground tab.
+- Every tab, active or not, looks visible and focused to its page and keeps rendering: the supervisor holds focus emulation on each tab. Request headers are unchanged.
+- One-shots refuse `Page.bringToFront`, `Target.activateTarget`, and `Target.createTarget` without `"background": true`. `Target.createTarget` with a URL loads the site only once the new tab shows as visible.
+- The window is named `🤖 <profile> (agent)` with Chrome's `--window-name`, which pages cannot see; macOS shows it in the Dock window list and the Window menu.
+- Starting the browser brings it forward once, so start it once and keep it running. Keep the window normal, not minimized: a minimized window nearly stops rendering while the screen is locked.
+- A tool with its own CDP client opens tabs with `chrome_agent.background.create_target_quietly`, and never uses `/json/new`, which always opens in front.
+- Not with `--headless`. `login` still opens a visible tab for the person.
 
 ## Interacting with Elements
 
