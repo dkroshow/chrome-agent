@@ -261,8 +261,11 @@ def test_concurrent_cli_checks_on_one_stopped_profile(cli, site):
 def test_repeated_concurrent_checks_never_leave_a_browser(cli, site):
     """Whichever check runs last stops the browser: nothing stays registered."""
     for _ in range(4):
+        # The bound is generous on purpose: the checks serialize on the profile
+        # lock, and this test is about leftovers, not latency.
         procs = [
-            cli.start("login-check", "--profile", "shared", "--site", f"{site}/app", "--probe-expr", PROBE)
+            cli.start("login-check", "--profile", "shared", "--site", f"{site}/app", "--probe-expr", PROBE,
+                      "--timeout", "120")
             for _ in range(3)
         ]
         results = [p.communicate(timeout=120) for p in procs]

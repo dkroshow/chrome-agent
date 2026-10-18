@@ -214,9 +214,13 @@ async def login_check(
     async with CDPClient(ws_url=ws_url) as cdp:
         tab = await _Tab.open(cdp, url=url, background=True)
         try:
-            return await _probe_tab(tab, url=url, probe=probe, timeout=timeout, settle=settle)
+            result = await _probe_tab(tab, url=url, probe=probe, timeout=timeout, settle=settle)
         finally:
             await tab.close()
+        # The tab this check opened. If the connection dropped before the
+        # close took effect, the caller must not mistake it for someone's page.
+        result.detail.setdefault("probe_target", tab.target_id)
+        return result
 
 
 async def wait_for_login(

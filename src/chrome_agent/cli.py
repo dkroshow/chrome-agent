@@ -491,7 +491,8 @@ async def _checked_headless(*, opts, run, timeout, launch_browser, stop):
     except (TimeoutError, asyncio.TimeoutError):
         phase = "probe" if launch_done.is_set() else "headless launch"
         result = LoginResult(ERROR, url=opts["--site"], detail={"reason": f"timed out during {phase} after {timeout:g}s"})
-    if info is not None and not info.reused and not _has_open_pages(info.port):
+    own_tab = result.detail.pop("probe_target", None)
+    if info is not None and not info.reused and not _has_open_pages(info.port, ignore={own_tab}):
         if not await _shutdown_own_browser(info):
             result.detail["cleanup"] = (
                 f"browser for {info.name} on port {info.port} did not exit; run: chrome-agent stop {info.name}"
@@ -558,11 +559,13 @@ async def _shutdown_own_browser(info) -> bool:
     return gone()
 
 
-def _has_open_pages(port: int) -> bool:
+def _has_open_pages(port: int, ignore=()) -> bool:
     """Whether anyone has opened a real page in this browser.
 
     Guards the stop after a check: if something else launched this profile in
-    the meantime it got this same browser back, and is now using it.
+    the meantime it got this same browser back, and is now using it. ``ignore``
+    holds target ids of tabs the check itself opened; one can survive if the
+    connection dropped before its close took effect.
     """
     from .cdp_client import get_targets
     try:
@@ -570,7 +573,8 @@ def _has_open_pages(port: int) -> bool:
     except ConnectionError:
         return False
     return any(
-        t.get("type") == "page" and t.get("url", "").startswith(("http://", "https://", "file://"))
+        t.get("type") == "page" and t.get("id") not in ignore
+        and t.get("url", "").startswith(("http://", "https://", "file://"))
         for t in targets
     )
 
