@@ -1,6 +1,6 @@
 [project]
 name = "chrome-agent"
-version = "0.6.0"
+version = "0.7.0"
 description = "CLI tool for AI agents to observe and interact with Chrome via CDP"
 readme = "README.md"
 license = "MIT"
@@ -28,9 +28,9 @@ dependencies = [
 chrome-agent = "chrome_agent.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/captivus/chrome-agent"
-Repository = "https://github.com/captivus/chrome-agent"
-Issues = "https://github.com/captivus/chrome-agent/issues"
+Homepage = "https://github.com/dkroshow/chrome-agent"
+Repository = "https://github.com/dkroshow/chrome-agent"
+Issues = "https://github.com/dkroshow/chrome-agent/issues"
 
 [build-system]
 requires = ["uv_build>=0.12.6,<0.13.0"]

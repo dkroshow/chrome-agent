@@ -1,13 +1,17 @@
-# chrome-agent
-
-[![PyPI version](https://img.shields.io/pypi/v/chrome-agent)](https://pypi.org/project/chrome-agent/)
-[![PyPI downloads](https://img.shields.io/pepy/dt/chrome-agent)](https://pepy.tech/projects/chrome-agent)
-[![Python versions](https://img.shields.io/pypi/pyversions/chrome-agent)](https://pypi.org/project/chrome-agent/)
-[![License](https://img.shields.io/pypi/l/chrome-agent)](https://github.com/captivus/chrome-agent/blob/main/LICENSE)
+# chrome-agent (dkroshow fork)
 
 A CLI tool that gives AI coding agents the ability to observe and interact with Chrome browsers via the [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/).
 
-Multiple agents and humans can share the same browser simultaneously, each with isolated event subscriptions. One agent drives while another observes network traffic. A human browses while an agent watches for errors. Four agents run a coordinated test suite against a single browser. Each participant sees only the events they subscribed to -- no interference.
+This is a maintained fork of [captivus/chrome-agent](https://github.com/captivus/chrome-agent). It keeps upstream's design (direct CDP access, named instances, shared browsers) and adds what unattended, logged-in automation needs:
+
+- **Persistent profiles** (`launch --profile NAME`, `--profile-dir PATH`): logins survive stop, crash and cleanup; `profiles clone` is "save as" for a signed-in template profile. See [Persistent Profiles](#persistent-profiles).
+- **Login checks** (`login-check`, `login`): is this profile still signed in? Exit codes a scheduler can branch on. See [Login Checks](#login-checks).
+- **Background-only browsers** (`launch --background-only`): a browser that stays out of the person's way. See [Background-Only Browsers](#background-only-browsers).
+- **Lifecycle hardening:** process-safe registry and port allocation, bounded waits everywhere, `stop` that fails closed rather than orphaning a browser, cleanup of Chrome's macOS code-sign clones after a forced kill, and a refusal to open a persistent profile outside the macOS desktop session.
+
+Upstream is a source, not a destination: this fork pulls upstream changes in (see [Keeping up with upstream](#keeping-up-with-upstream)) and is not submitted back.
+
+Multiple agents and humans can share the same browser simultaneously, each with isolated event subscriptions. One agent drives while another observes network traffic. A human browses while an agent watches for errors. Each participant sees only the events they subscribed to -- no interference.
 
 ## Why this exists
 
@@ -30,15 +34,13 @@ The one point-in-time artifact is the typed Python classes (see [Python API](#py
 
 ## Installation
 
-```bash
-uv tool install chrome-agent
-```
-
-Or add to a project:
+This fork is not on PyPI. Install from a tagged release of the repository:
 
 ```bash
-uv add chrome-agent
+uv tool install "git+https://github.com/dkroshow/chrome-agent@v0.7.0"
 ```
+
+Or build a wheel from a checkout (`uv build --wheel`) and install that with `uv tool install --force <wheel>`, which is how machines without git are updated.
 
 Requires Google Chrome or Chromium installed on the system. Single runtime dependency (`websockets`). No Playwright, no browser downloads.
 
@@ -400,9 +402,19 @@ Monitor is specific to Claude Code. Agents on other harnesses can still be event
 - Google Chrome or Chromium (system-installed)
 - Linux with xdotool (optional, for virtual desktop pinning)
 
-## Releasing (maintainer)
+## Releasing
 
-Releases are cut from the project root with `release X.Y.Z` (or `release` for an interactive version prompt). The tool bumps `pyproject.toml`, commits, tags, pushes -- which triggers the PyPI publish workflow via GitHub Actions Trusted Publishing. Release notes auto-generate from commit messages between tags, so commits should read well as changelog entries.
+Releases are tagged on `main` of this fork: bump `version` in `pyproject.toml`, commit, tag `vX.Y.Z`, push the branch and the tag, then install the tag (or a wheel built from it) on each machine. The `release` script and the PyPI publish workflow are upstream's and are not used here.
+
+## Keeping up with upstream
+
+```bash
+git remote add upstream https://github.com/captivus/chrome-agent.git   # once
+git fetch upstream
+git merge upstream/main          # on main; resolve conflicts, run the suite, release
+```
+
+Upstream has one runtime dependency (`websockets`) and no API gate between the CLI and Chrome, so most upstream changes merge cleanly. Pay attention to `launcher.py`, `registry.py` and `cli.py`, where this fork's lifecycle changes live.
 
 ## License
 
