@@ -44,6 +44,7 @@ class InstanceStatus:
     # the directory the browser runs on (--profile or --profile-dir).
     profile: str | None = None
     profile_dir: str | None = None
+    background_only: bool = False
 
 
 def query_targets(*, port: int) -> list[PageTarget]:
@@ -117,6 +118,7 @@ def get_instance_status(
             targets=targets,
             profile=info.profile,
             profile_dir=info.user_data_dir if info.persistent else None,
+            background_only=info.background_only,
         ))
 
     return results
@@ -131,6 +133,8 @@ def format_status_text(statuses: list[InstanceStatus]) -> str:
             header += f"  profile {status.profile}"
         elif status.profile_dir:
             header += f"  profile-dir {status.profile_dir}"
+        if status.background_only:
+            header += "  background-only"
         if not status.alive:
             header += "  DEAD"
         lines.append(header)
@@ -158,6 +162,7 @@ def format_status_json(statuses: list[InstanceStatus]) -> str:
             "alive": status.alive,
             "profile": status.profile,
             "profile_dir": status.profile_dir,
+            "background_only": status.background_only,
             "targets": [
                 {
                     "id": t.short_id,

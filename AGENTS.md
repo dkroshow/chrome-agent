@@ -183,7 +183,7 @@ Full technique, pitfalls, and the reproducible proof: **[docs/event-driven-witho
 Output is JSON on stdout. A one-shot prints the CDP method's **raw result object**, pretty-printed (shapes differ by method — check, don't assume). `launch`/`status` print structured JSON when stdout isn't a TTY. Errors go to **stderr** and exit non-zero, and are self-describing (an unknown instance lists the available ones; a CDP protocol error prints `CDP error <code>: <message>`).
 
 ```bash
-chrome-agent launch [--port PORT] [--headless] [--fingerprint profile.json] [--no-window-border]
+chrome-agent launch [--port PORT] [--headless] [--fingerprint profile.json] [--no-window-border] [--background-only]
 chrome-agent status [<instance|glob>]
 chrome-agent attach <instance|glob> [+Event ...] [--target SPEC | --target-id ID | --target-index N | --url SUBSTRING]
 chrome-agent stop <instance|glob> [--target SPEC | --target-id ID | --target-index N | --url SUBSTRING]
@@ -247,6 +247,7 @@ chrome-agent profiles clone tmpl new      # "save as": new profile starts from t
 chrome-agent login-check --profile work --site URL --probe probe.js   # exit 0 signed in / 2 needs a person / 3 error; own background tab, no focus
 chrome-agent login --profile work --site URL --probe probe.js         # visible window; returns when a person has signed in
 chrome-agent launch --fingerprint p.json  # spoof UA/viewport/lang/TZ via launch flags (also suppresses the marker)
+chrome-agent launch --background-only     # works behind the person's apps: tabs never raise the window, pages always look visible
 chrome-agent launch -- --some-chrome-flag # everything after -- passes through to Chrome
 chrome-agent status                       # all instances + their tabs
 chrome-agent stop mysite-01 [--target-index 2 | --target-id 65602889 | --url foo]  # whole browser, or one tab
@@ -260,10 +261,13 @@ Headed launches are marked (colored border + `🤖 <instance>` title prefix) so 
 
 **Tab completion.** `chrome-agent completions zsh` prints a zsh completion for the subcommands, their flags, and the **live instance names** — it calls `chrome-agent completions instances` as you type, so the names offered are the ones actually registered. Install it either by sourcing (`source <(chrome-agent completions zsh)` in `.zshrc`, after `compinit`) or as a file named `_chrome-agent` in a directory that is on `$fpath` **before** `compinit` runs — a file in a directory that is not on `$fpath` is silently never read. zsh only, for now. `completions instances`, `methods` and `events` print `name:description` lines and are useful on their own as cheap machine-readable lists. Methods and events are read from the **running browser's** own `/json/protocol`, so they describe the protocol *this* Chrome implements -- including surface newer than any list bundled with chrome-agent -- and are cached on disk under the browser version, since zsh runs completion on every keystroke when autosuggestions use the completion strategy.
 
+**Background-only** (`launch --background-only`) is for a visible browser that works behind the person's apps: every tab looks visible and focused to its page, one-shots refuse the calls that raise the window, `Target.createTarget` with a URL loads the site only once the tab shows as visible, and the window is named `🤖 <profile> (agent)`. It still comes forward once at start, so start it once and keep it running; don't minimize it. Tools with their own CDP client use `chrome_agent.background.create_target_quietly`. Details: README, "Background-Only Browsers".
+
 **Fingerprint** spoofs user agent, viewport, language, and timezone via Chrome launch flags (no JS injection). It deliberately does **not** patch `navigator.webdriver`/`window.chrome` — an empirical audit (bot.sannysoft.com / CreepJS) found those overrides make Chrome *more* detectable, not less. WebRTC can still leak the real public IP via STUN regardless. Schema + audit: see the README.
 
 ## Gotchas
 
+- **Opening a tab can steal the person's focus.** `Target.createTarget` without `"background": true`, `/json/new`, `Page.bringToFront` and `Target.activateTarget` bring the window in front of the person's work. A `"background": true` tab stays behind but looks hidden to its page; `--background-only` fixes both.
 - **Navigation kills context.** A pending `Runtime.evaluate` errors with "context destroyed" when the page navigates. Retry on the new page.
 - **One-shot latency** ~70 ms (process startup). For tight loops or event capture, prefer `attach` / a Python driver.
 - **Event isolation.** Each `attach` session sees only its own subscriptions.

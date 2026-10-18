@@ -192,7 +192,7 @@ An attach session **exits on its own once it has outlived its purpose** -- when 
 
 ```
 chrome-agent launch [--headless] [--fingerprint PATH] [--port PORT] [--no-window-border]
-                    [--profile NAME | --profile-dir PATH]
+                    [--profile NAME | --profile-dir PATH] [--background-only]
 chrome-agent profiles [list | path [NAME] | clone SOURCE NEW | remove NAME --yes]
 chrome-agent login-check (<instance> | --profile NAME | --profile-dir PATH) --site URL (--probe FILE | --probe-expr JS) [--timeout S]
 chrome-agent login       (same options; default timeout 600 s)
@@ -272,6 +272,21 @@ chrome-agent login --profile work --site https://app.example.com/ --probe probe.
 - **`login`** opens the site in a visible tab and polls only that tab, only while it is on the site's own host, so a sign-in ceremony on an identity provider's pages is never disturbed. It refuses an instance that was launched headless (exit `3`); for an instance started by an older chrome-agent this is read from the process command line, which is best effort and unavailable on Windows.
 - **Credentials.** These commands never read, store or log passwords, codes or cookies. A person signs in through the window. If a one-time code has to be relayed by an agent, type it with `Input.insertText` like any other input; keep it out of files and logs.
 - The target site is named with `--site` because `--url` is already the global tab selector.
+
+## Background-Only Browsers
+
+A visible browser that works behind the person's apps and never comes to the front:
+
+```bash
+chrome-agent launch --profile work --background-only
+```
+
+- Every tab, active or not, looks visible and focused to its page and keeps rendering: the supervisor holds focus emulation on each tab. Request headers are unchanged.
+- One-shots refuse `Page.bringToFront`, `Target.activateTarget`, and `Target.createTarget` without `"background": true`. `Target.createTarget` with a URL loads the site only once the new tab shows as visible.
+- The window is named `🤖 <profile> (agent)` with Chrome's `--window-name`, which pages cannot see; macOS shows it in the Dock window list and the Window menu.
+- Starting the browser brings it forward once, so start it once and keep it running. Keep the window normal, not minimized: a minimized window nearly stops rendering while the screen is locked.
+- A tool with its own CDP client opens tabs with `chrome_agent.background.create_target_quietly`, and never uses `/json/new`, which always opens in front.
+- Not with `--headless`. `login` still opens a visible tab for the person.
 
 ## Interacting with Elements
 

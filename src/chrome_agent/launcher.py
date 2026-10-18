@@ -86,6 +86,7 @@ async def launch_browser(
     window_border: bool = True,
     profile: str | None = None,
     profile_dir: str | None = None,
+    background_only: bool = False,
 ) -> InstanceInfo:
     """Launch Chrome with CDP enabled and register as a named instance.
 
@@ -108,7 +109,11 @@ async def launch_browser(
     profile is in use by a browser chrome-agent does not manage.
     Raises RuntimeError if no ports are available.
     Raises TimeoutError if the browser doesn't start within 30 seconds.
+    Raises ValueError for ``background_only`` with ``headless``: a headless
+    browser has no window to keep out of the way.
     """
+    if background_only and headless:
+        raise ValueError("--background-only is for a visible browser; a headless browser never shows a window")
 
     # Phase 0: Resolve a persistent profile request before touching anything
     resolved = _resolve_profile_request(
@@ -122,14 +127,14 @@ async def launch_browser(
                 headless=headless, pin_to_desktop=pin_to_desktop,
                 working_dir=working_dir, registry_path=registry_path,
                 extra_args=extra_args, window_border=window_border,
-                resolved=resolved,
+                resolved=resolved, background_only=background_only,
             )
     return await _launch_browser(
         port_override=port_override, fingerprint=fingerprint,
         headless=headless, pin_to_desktop=pin_to_desktop,
         working_dir=working_dir, registry_path=registry_path,
         extra_args=extra_args, window_border=window_border,
-        resolved=None,
+        resolved=None, background_only=background_only,
     )
 
 
@@ -238,6 +243,7 @@ async def _launch_browser(
     extra_args: list[str] | None,
     window_border: bool,
     resolved,
+    background_only: bool = False,
 ) -> InstanceInfo:
     # Phase 1: Find Chrome binary
     binary = find_chrome_binary()
@@ -266,6 +272,12 @@ async def _launch_browser(
                 raise ProfileError(
                     f"profile is already running as {existing.name} on port "
                     f"{existing.port}, not the requested port {port_override}"
+                )
+            if existing.background_only != background_only:
+                raise ProfileError(
+                    f"profile is already running as {existing.name} "
+                    f"{'with' if existing.background_only else 'without'} --background-only; "
+                    "stop it to launch it the other way"
                 )
             existing.reused = True
             return existing
@@ -336,6 +348,23 @@ async def _launch_browser(
             ]
         if headless:
             args.append("--headless=new")
+        if background_only:
+            # A window behind other apps must keep rendering at full rate: Chrome
+            # otherwise throttles occluded windows and their timers. These are
+            # the flags the mode was measured with on macOS.
+            args.extend([
+                "--disable-backgrounding-occluded-windows",
+                "--disable-renderer-backgrounding",
+                "--disable-background-timer-throttling",
+            ])
+            # Name the window itself, which pages cannot see (the in-page
+            # border can be): how a person tells it from their own Chrome.
+            if not any(a.startswith("--window-name") for a in extra_args or []):
+                if resolved is None:
+                    label = "chrome-agent"
+                else:
+                    label = resolved.name or os.path.basename(resolved.path)
+                args.append(f"--window-name=\U0001F916 {label} (agent)")
         if extra_args:
             args.extend(extra_args)
 
@@ -415,6 +444,7 @@ async def _launch_browser(
             code_sign_clone=new_code_sign_clone(clones_before, mains_before, lambda: {process.pid, *browser_processes(user_data_dir=session_dir, port=port)}, wait=3.0),
             persistent=resolved is not None,
             profile=resolved.name if resolved is not None else None,
+            background_only=background_only,
         )
 
     # Phase 8: Spawn the per-instance supervisor (headed launches only). It is a
@@ -436,6 +466,7 @@ async def _launch_browser(
             name=instance_info.name,
             registry_path=_resolve_path(registry_path),
             draw_border=window_border and fp_profile is None,
+            background_only=background_only,
         )
 
     return instance_info

@@ -62,6 +62,10 @@ class InstanceInfo:
     # it could be attributed unambiguously at launch. Removed after a forced
     # kill (a killed Chrome cannot remove it itself).
     code_sign_clone: str | None = None
+    # Recorded at launch (--background-only): the supervisor keeps every tab
+    # visible and focused to its page, and one-shots refuse the CDP calls that
+    # raise the window.
+    background_only: bool = False
 
 
 class StopIncomplete(RuntimeError):
@@ -471,6 +475,7 @@ def _entry_info(name: str, entry: dict, alive: bool = True) -> InstanceInfo:
         persistent=bool(entry.get("profile_dir")),
         headless=_entry_is_headless(entry),
         code_sign_clone=entry.get("code_sign_clone"),
+        background_only=bool(entry.get("background_only")),
     )
 
 
@@ -507,6 +512,7 @@ def register(
     profile: str | None = None,
     headless: bool = False,
     code_sign_clone: str | None = None,
+    background_only: bool = False,
 ) -> InstanceInfo:
     """Register a new browser instance in the registry.
 
@@ -519,7 +525,7 @@ def register(
             user_data_dir=user_data_dir, port_override=port_override,
             registry_path=registry_path, pid_start=pid_start,
             persistent=persistent, profile=profile, headless=headless,
-            code_sign_clone=code_sign_clone,
+            code_sign_clone=code_sign_clone, background_only=background_only,
         )
 
 
@@ -535,6 +541,7 @@ def _register_locked(
     profile: str | None = None,
     headless: bool = False,
     code_sign_clone: str | None = None,
+    background_only: bool = False,
 ) -> InstanceInfo:
     """Register a new browser instance in the registry.
 
@@ -568,6 +575,8 @@ def _register_locked(
     registry[instance_name]["headless"] = headless
     if code_sign_clone:
         registry[instance_name]["code_sign_clone"] = code_sign_clone
+    if background_only:
+        registry[instance_name]["background_only"] = True
     if persistent:
         registry[instance_name]["profile_dir"] = user_data_dir
         registry[instance_name]["profile"] = profile
@@ -586,6 +595,7 @@ def _register_locked(
         persistent=persistent,
         headless=headless,
         code_sign_clone=code_sign_clone,
+        background_only=background_only,
     )
 
 

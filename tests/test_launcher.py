@@ -254,6 +254,39 @@ async def test_cleanup_preserves_active_dirs(tmp_path):
         await asyncio.sleep(0.5)
 
 
+def test_background_only_refuses_headless():
+    """A headless browser gets no supervisor, so it could not keep its tabs
+    visible; catches a headless launch that claims to be background-only.
+    """
+    from chrome_agent.launcher import launch_browser
+
+    with pytest.raises(ValueError, match="background-only"):
+        asyncio.run(launch_browser(headless=True, background_only=True))
+
+
+def test_background_only_launch_names_its_window(tmp_path, monkeypatch):
+    """A background-only window carries its own name, which pages cannot see.
+    Catches the person having no way to tell the agent's window from their
+    own Chrome (the in-page border is off in this mode's typical use).
+    """
+    import chrome_agent.launcher as launcher_mod
+
+    monkeypatch.setenv("CHROME_AGENT_PROFILE_ROOT", str(tmp_path / "profiles"))
+    monkeypatch.setenv("CHROME_AGENT_ALLOW_NO_GUI_SESSION", "1")
+    started = {}
+
+    def record_and_stop(args, **_):
+        started["args"] = args
+        raise OSError("not starting a browser in this test")
+
+    monkeypatch.setattr(launcher_mod.subprocess, "Popen", record_and_stop)
+    with pytest.raises(OSError):
+        asyncio.run(launch_browser(
+            background_only=True, profile="quiet", registry_path=str(tmp_path / "registry.json"),
+        ))
+    assert "--window-name=\U0001F916 quiet (agent)" in started["args"]
+
+
 def test_launched_browser_outlives_its_launchers_process_group(tmp_path):
     """Catches a browser tied to the caller's process group. A harness that
     kills a finished command's whole group (Codex does) would take the browser

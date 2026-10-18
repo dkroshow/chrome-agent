@@ -95,6 +95,7 @@ _chrome-agent() {
         '--headless[Run with no window]' \
         '--fingerprint[Spoof UA, viewport, language and timezone from a profile]:profile:_files -g "*.json"' \
         '--no-window-border[Suppress the agent window marker]' \
+        '--background-only[Tabs never raise the window; pages always look visible]' \
         '*:chrome flag (after --):' && ret=0
       ;;
     status)
