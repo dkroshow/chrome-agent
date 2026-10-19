@@ -247,7 +247,7 @@ def chrome_main_pids() -> set[int]:
         # The browser binary itself, not helpers such as chrome_crashpad_handler
         # that live under the same bundle path.
         name = os.path.basename(argv[0])
-        if name in ("Google Chrome", "Google Chrome Beta", "Google Chrome Canary", "Chromium",
+        if name in ("Google Chrome", "Google Chrome for Testing", "Google Chrome Beta", "Google Chrome Canary", "Chromium",
                     "chrome", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser") \
                 and not any(a.startswith("--type=") for a in argv):
             found.add(pid)

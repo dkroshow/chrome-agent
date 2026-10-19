@@ -149,6 +149,8 @@ async def test_headless_launch(tmp_path):
 
 def test_browser_not_found(monkeypatch):
     """Raises BrowserNotFoundError when no Chrome binary exists."""
+    # macOS disposable launches use the separately tested testing-app path.
+    monkeypatch.setattr("chrome_agent.launcher.sys.platform", "linux")
     monkeypatch.setattr(
         "chrome_agent.launcher.find_chrome_binary",
         lambda: None,

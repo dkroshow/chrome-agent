@@ -44,6 +44,15 @@ Or build a wheel from a checkout (`uv build --wheel`) and install that with `uv 
 
 Requires Google Chrome or Chromium installed on the system. Single runtime dependency (`websockets`). No Playwright, no browser downloads.
 
+On macOS, disposable launches additionally require Chrome for Testing at
+`~/Applications/Google Chrome for Testing.app`. Install and verify that app
+separately; chrome-agent does not download it. Temporary sessions use that
+browser with mock key storage because system Chrome's startup hardware-key
+benchmark can overload the keychain under repeated automated launches. Named
+profiles, `--profile-dir`, and explicit `--user-data-dir` arguments keep using
+the system browser and its credential storage. A missing testing app fails the
+disposable launch rather than falling back to system Chrome.
+
 ## Quick Start
 
 ```bash

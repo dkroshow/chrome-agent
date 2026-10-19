@@ -246,9 +246,23 @@ async def _launch_browser(
     background_only: bool = False,
 ) -> InstanceInfo:
     # Phase 1: Find Chrome binary
-    binary = find_chrome_binary()
-    if binary is None:
-        raise BrowserNotFoundError(searched_paths=_platform_candidates())
+    explicit_user_dir = any(
+        arg == "--user-data-dir" or arg.startswith("--user-data-dir=")
+        for arg in extra_args or []
+    )
+    disposable_mac = sys.platform == "darwin" and resolved is None and not explicit_user_dir
+    if disposable_mac:
+        # System Chrome benchmarks hardware keys even with mock-keychain set.
+        # Keep that work out of disposable sessions; saved logins stay on Chrome.
+        binary = os.path.expanduser(
+            "~/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+        )
+        if not os.path.isfile(binary) or not os.access(binary, os.X_OK):
+            raise BrowserNotFoundError(searched_paths=[binary])
+    else:
+        binary = find_chrome_binary()
+        if binary is None:
+            raise BrowserNotFoundError(searched_paths=_platform_candidates())
 
     # Prune truly-dead instances first (fallback for browsers whose supervisor
     # was killed, and for headless instances which have no supervisor), and
@@ -346,6 +360,8 @@ async def _launch_browser(
                 "--no-default-browser-check",
                 "--password-store=basic",
             ]
+            if disposable_mac:
+                args.append("--use-mock-keychain")
         if headless:
             args.append("--headless=new")
         if background_only:
