@@ -2,7 +2,7 @@
 
 Drive a real Chrome through the Chrome DevTools Protocol (CDP), from the terminal, for AI agents.
 
-Install: `uv tool install chrome-agent` (or `pip install chrome-agent`). Requires Google Chrome or Chromium. One runtime dependency (`websockets`); no Playwright, no browser downloads.
+Install (this is the dkroshow fork, not the PyPI package): `uv tool install "git+https://github.com/dkroshow/chrome-agent@v0.7.0"`, or a wheel built from a checkout. Requires Google Chrome or Chromium. One runtime dependency (`websockets`); no Playwright, no browser downloads.
 
 ## What it is
 
