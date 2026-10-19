@@ -491,8 +491,19 @@ async def _checked_headless(*, opts, run, timeout, launch_browser, stop):
     except (TimeoutError, asyncio.TimeoutError):
         phase = "probe" if launch_done.is_set() else "headless launch"
         result = LoginResult(ERROR, url=opts["--site"], detail={"reason": f"timed out during {phase} after {timeout:g}s"})
-    own_tab = result.detail.pop("probe_target", None)
-    if info is not None and not info.reused and not _has_open_pages(info.port, ignore={own_tab}):
+        if info is None:
+            # The bound can land after the browser was registered but before
+            # launch_browser returned. Pick that entry up so it is stopped below.
+            from .registry import find_by_profile_dir
+            from .launcher import _SESSION_ROOT
+            from .profiles import resolve_dir, resolve_named
+            try:
+                resolved = (resolve_named(opts["--profile"], create=False) if opts["--profile"]
+                            else resolve_dir(opts["--profile-dir"], session_root=_SESSION_ROOT))
+                info = find_by_profile_dir(resolved.path)
+            except Exception:
+                info = None
+    if info is not None and not info.reused and not _has_open_pages(info.port, ignore={result.probe_target}):
         if not await _shutdown_own_browser(info):
             result.detail["cleanup"] = (
                 f"browser for {info.name} on port {info.port} did not exit; run: chrome-agent stop {info.name}"

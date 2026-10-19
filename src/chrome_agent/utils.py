@@ -140,17 +140,29 @@ def _darwin_procargs(pid: int) -> list[str] | None:
     return [a.decode(errors="replace") for a in args[:argc]]
 
 
-def _candidate_pids() -> list[int]:
-    if sys.platform == "linux":
+def _candidate_pids(needle: str | None = None) -> list[int]:
+    """PIDs worth reading the exact argv of.
+
+    Reading every process's argument vector costs about a second on a busy
+    machine with thousands of processes, and the callers poll. One ``ps``
+    listing prefilters by a substring of the flattened command text; the
+    exact, unambiguous check still happens on the real argv afterwards.
+    """
+    if sys.platform == "linux" and needle is None:
         try:
             return [int(e) for e in os.listdir("/proc") if e.isdigit()]
         except OSError:
             return []
     try:
-        out = subprocess.run(["ps", "-axo", "pid="], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return []
-    return [int(t) for t in out.split() if t.isdigit()]
+    pids = []
+    for line in out.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit() and (needle is None or needle in parts[1]):
+            pids.append(int(parts[0]))
+    return pids
 
 
 def browser_processes(user_data_dir: str, port: int) -> list[int]:
@@ -165,7 +177,7 @@ def browser_processes(user_data_dir: str, port: int) -> list[int]:
     """
     dir_arg, port_arg = f"--user-data-dir={user_data_dir}", f"--remote-debugging-port={port}"
     found = []
-    for pid in _candidate_pids():
+    for pid in _candidate_pids(needle=port_arg):
         argv = process_argv(pid)
         if not argv or dir_arg not in argv or port_arg not in argv:
             continue
@@ -228,7 +240,7 @@ def code_sign_clone_snapshot() -> set[str]:
 def chrome_main_pids() -> set[int]:
     """PIDs of browser main processes (Chrome/Chromium binaries, no --type=)."""
     found = set()
-    for pid in _candidate_pids():
+    for pid in _candidate_pids(needle="hrom"):  # Chrome, Chromium, chrome, chromium
         argv = process_argv(pid)
         if not argv:
             continue

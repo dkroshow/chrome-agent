@@ -40,6 +40,7 @@ class LoginResult:
     status: str
     url: str = ""          # where the page ended up (login pages redirect)
     detail: dict = field(default_factory=dict)
+    probe_target: str | None = None   # the tab the check opened; not part of the output
 
     @property
     def exit_code(self) -> int:
@@ -67,46 +68,69 @@ def same_site(url_a: str, url_b: str) -> bool:
 
 
 class _Tab:
-    """One tab this module opened, driven over the browser-level connection."""
+    """One tab this module opened: created over the browser connection, driven
+    over its own page-level connection.
 
-    def __init__(self, cdp: CDPClient, target_id: str, session_id: str):
-        self.cdp, self.target_id, self.session_id = cdp, target_id, session_id
+    Page-level, not a flattened session: on Chrome 155 ``Page.navigate`` sent
+    through a flattened ``Target.attachToTarget`` session never replies, while
+    the target's own DevTools endpoint answers in a second.
+    """
+
+    def __init__(self, browser: CDPClient, page: CDPClient, target_id: str, port: int):
+        self.browser, self.page, self.target_id, self.port = browser, page, target_id, port
 
     @classmethod
-    async def open(cls, cdp: CDPClient, url: str, background: bool) -> "_Tab":
+    async def open(cls, browser: CDPClient, port: int, url: str, background: bool) -> "_Tab":
         # background=True never activates the tab or raises the window: a
         # check must not steal focus from whatever the machine is doing.
         # Every send here is bounded: a wedged browser never answers, and an
         # unbounded await inside a cancelled task's cleanup hangs the command.
-        created = await asyncio.wait_for(cdp.send(
+        #
+        # The target is created WITH the url. On Chrome 155 the first
+        # Page.navigate on a fresh background target can go unanswered for
+        # good, while a target created with its url loads at once; if it still
+        # sits on about:blank, a script-initiated navigation gets it moving.
+        created = await asyncio.wait_for(browser.send(
             method="Target.createTarget",
             params={"url": url, "background": background},
         ), timeout=_CDP_TIMEOUT)
-        attached = await asyncio.wait_for(cdp.send(
-            method="Target.attachToTarget",
-            params={"targetId": created["targetId"], "flatten": True},
-        ), timeout=_CDP_TIMEOUT)
-        tab = cls(cdp, created["targetId"], attached["sessionId"])
+        target_id = created["targetId"]
+        page = CDPClient(ws_url=await _page_ws_url(port, target_id))
+        await asyncio.wait_for(page.connect(), timeout=_CDP_TIMEOUT)
+        tab = cls(browser, page, target_id, port)
+        try:
+            await asyncio.wait_for(page.send(method="Page.enable"), timeout=_CDP_TIMEOUT)
+        except (CDPError, asyncio.TimeoutError, TimeoutError):
+            pass
         if background:
             # A hidden tab is throttled: Chrome delays its timers by seconds,
             # and sites defer work while `document.hidden`. Focus emulation
             # makes this one tab report visible and focused. It is scoped to
-            # the tab and does not raise or activate any window.
+            # the tab and does not raise or activate any window. Best effort,
+            # short bound: the call can go unanswered on a fresh target.
             try:
-                await asyncio.wait_for(cdp.send(
-                    method="Emulation.setFocusEmulationEnabled",
-                    params={"enabled": True}, session_id=tab.session_id,
-                ), timeout=_CDP_TIMEOUT)
+                await asyncio.wait_for(page.send(
+                    method="Emulation.setFocusEmulationEnabled", params={"enabled": True},
+                ), timeout=1.0)
             except (CDPError, asyncio.TimeoutError, TimeoutError):
+                pass
+        for _ in range(20):
+            state = await tab.location()
+            if state and state["url"] != "about:blank":
+                break
+            await asyncio.sleep(0.1)
+        else:
+            try:
+                await tab.evaluate(f"location.href = {json.dumps(url)}; 1", timeout=_CDP_TIMEOUT)
+            except (CDPError, RuntimeError, asyncio.TimeoutError, TimeoutError):
                 pass
         return tab
 
     async def evaluate(self, expression: str, timeout: float):
         result = await asyncio.wait_for(
-            self.cdp.send(
+            self.page.send(
                 method="Runtime.evaluate",
                 params={"expression": expression, "awaitPromise": True, "returnByValue": True},
-                session_id=self.session_id,
             ),
             timeout=timeout,
         )
@@ -158,17 +182,42 @@ class _Tab:
         cancellation, where an unbounded wait would hang the command.
         """
         async def go():
-            await self.cdp.send(method="Target.closeTarget", params={"targetId": self.target_id})
+            await self.browser.send(method="Target.closeTarget", params={"targetId": self.target_id})
             for _ in range(40):
-                listed = await self.cdp.send(method="Target.getTargets")
+                listed = await self.browser.send(method="Target.getTargets")
                 if all(t["targetId"] != self.target_id for t in listed["targetInfos"]):
                     return
                 await asyncio.sleep(0.05)
 
         try:
+            await asyncio.wait_for(self.page.close(), timeout=_CDP_TIMEOUT)
+        except Exception:
+            pass
+        try:
             await asyncio.wait_for(go(), timeout=_CDP_TIMEOUT)
         except Exception:
             pass
+
+
+async def _page_ws_url(port: int, target_id: str) -> str:
+    """The DevTools websocket of one target, from the browser's /json list."""
+    import json as _json
+    import urllib.request
+
+    deadline = asyncio.get_event_loop().time() + _CDP_TIMEOUT
+    while True:
+        try:
+            targets = await asyncio.to_thread(
+                lambda: _json.load(urllib.request.urlopen(f"http://localhost:{port}/json", timeout=5))
+            )
+        except Exception:
+            targets = []
+        for t in targets:
+            if t.get("id") == target_id and t.get("webSocketDebuggerUrl"):
+                return t["webSocketDebuggerUrl"]
+        if asyncio.get_event_loop().time() > deadline:
+            raise TimeoutError("new tab did not appear in the browser's target list")
+        await asyncio.sleep(0.1)
 
 
 async def _probe_tab(
@@ -212,14 +261,14 @@ async def login_check(
     except ConnectionError as exc:
         return LoginResult(ERROR, url=url, detail={"reason": str(exc)})
     async with CDPClient(ws_url=ws_url) as cdp:
-        tab = await _Tab.open(cdp, url=url, background=True)
+        tab = await _Tab.open(cdp, port, url=url, background=True)
         try:
             result = await _probe_tab(tab, url=url, probe=probe, timeout=timeout, settle=settle)
         finally:
             await tab.close()
         # The tab this check opened. If the connection dropped before the
         # close took effect, the caller must not mistake it for someone's page.
-        result.detail.setdefault("probe_target", tab.target_id)
+        result.probe_target = tab.target_id
         return result
 
 
@@ -239,7 +288,7 @@ async def wait_for_login(
     except ConnectionError as exc:
         return LoginResult(ERROR, url=url, detail={"reason": str(exc)})
     async with CDPClient(ws_url=ws_url) as cdp:
-        tab = await _Tab.open(cdp, url=url, background=False)
+        tab = await _Tab.open(cdp, port, url=url, background=False)
         deadline = asyncio.get_event_loop().time() + timeout
         last = LoginResult(NEEDS_LOGIN, url=url)
         while asyncio.get_event_loop().time() < deadline:

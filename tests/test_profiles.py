@@ -591,7 +591,7 @@ def test_browser_processes_compares_whole_argv_entries(monkeypatch):
         105: [chrome, "--remote-debugging-port=94000", f"--user-data-dir={root}/work", "--no-first-run"],
         106: [chrome, "--remote-debugging-port=9400", f"--user-data-dir={root}/actual --no-first-run suffix", "--no-first-run"],
     }
-    monkeypatch.setattr(utils, "_candidate_pids", lambda: list(table))
+    monkeypatch.setattr(utils, "_candidate_pids", lambda needle=None: list(table))
     monkeypatch.setattr(utils, "process_argv", lambda pid: table.get(pid))
     monkeypatch.setattr(utils, "process_is_ours", lambda pid, expected_start=None: True)
     assert utils.browser_processes(user_data_dir=f"{root}/work", port=9400) == [101]
