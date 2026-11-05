@@ -1,9 +1,10 @@
 """Tests for the per-instance supervisor.
 
-Covers the pure functions: per-instance color derivation and overlay-script
-construction. The supervisor's live behavior (auto-attach to every tab,
-injection, title prefixing, and deregister-on-close lifecycle) requires a real
-visible window and is verified by driving a headed browser -- see
+Covers the pure functions -- per-instance color derivation and overlay-script
+construction -- and, against the headless test browser, that a popup an
+auto-attached page opens still loads. The rest of the live behavior (injection,
+title prefixing, and deregister-on-close lifecycle) requires a real visible
+window and is verified by driving a headed browser -- see
 planning/03-specs/BRW-03-learnings/01-detection-audit.md and the supervisor verification.
 """
 
@@ -134,3 +135,102 @@ async def test_supervisor_reconnects_on_transient_drop_not_retire(monkeypatch):
     # only after the second drop revealed the browser was truly gone.
     assert supervise_calls["n"] == 2
     assert deregistered.get("name") == "answerai-01"
+
+
+_OPENER = (
+    "<!doctype html><button id='open' style='margin:40px;padding:30px'>Open</button>"
+    "<script>document.querySelector('#open').onclick ="
+    " () => { window.open('popup.html', 'popup', 'width=400,height=300'); window.__returned = true; };</script>"
+)
+_POPUP = "<!doctype html><title>Popup</title><p id='loaded'>loaded</p>"
+
+
+def test_click_that_opens_a_popup_returns_and_the_popup_loads(browser_session, tmp_path):
+    """While the supervisor auto-attaches to pages, a click that calls
+    window.open returns and the popup loads its page.
+
+    Catches the blank-popup failure: Chrome holds an auto-attached popup at its
+    first empty document until the supervisor releases it, so the click never
+    returns and the popup stays at about:blank. Border and background-only are
+    both on, the full setup a popup gets.
+    """
+    import asyncio
+    import contextlib
+
+    from chrome_agent.cdp_client import CDPClient, get_ws_url
+    from chrome_agent.supervisor import _supervise_connection
+
+    (tmp_path / "opener.html").write_text(_OPENER)
+    (tmp_path / "popup.html").write_text(_POPUP)
+    port = browser_session.port
+    source = build_overlay_script(name="popup-test", color=_PALETTE[0], host_id="_caPopupTest")
+
+    async def evaluate(cdp, session, expression):
+        return (await cdp.send(
+            method="Runtime.evaluate",
+            params={"expression": expression, "returnByValue": True},
+            session_id=session,
+        ))["result"].get("value")
+
+    async def scenario():
+        supervisor = asyncio.create_task(_supervise_connection(
+            port=port, draw_border=True, source=source, background_only=True,
+        ))
+        created = []
+        async with CDPClient(ws_url=get_ws_url(port=port, target_type="browser")) as cdp:
+            try:
+                opener = (await cdp.send(method="Target.createTarget", params={
+                    "url": (tmp_path / "opener.html").as_uri(), "background": True,
+                }))["targetId"]
+                created.append(opener)
+                session = (await cdp.send(
+                    method="Target.attachToTarget", params={"targetId": opener, "flatten": True},
+                ))["sessionId"]
+                # The click means nothing until the supervisor has set this page
+                # up: border drawn, and visible and focused (a headless
+                # background tab starts hidden without focus emulation).
+                for _ in range(50):
+                    if await evaluate(cdp, session, "!!document.querySelector('#open')"
+                                      " && !!document.getElementById('_caPopupTest')"
+                                      " && document.visibilityState === 'visible' && document.hasFocus()"):
+                        break
+                    await asyncio.sleep(0.1)
+                else:
+                    raise AssertionError("the supervisor never set up the opener page")
+                at = await evaluate(cdp, session, "(() => { const r = document.querySelector('#open')"
+                                    ".getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()")
+                click = {**at, "button": "left", "clickCount": 1}
+                await cdp.send(method="Input.dispatchMouseEvent",
+                               params={"type": "mousePressed", **click}, session_id=session)
+                release = asyncio.create_task(cdp.send(
+                    method="Input.dispatchMouseEvent", params={"type": "mouseReleased", **click}, session_id=session,
+                ))
+                popup = None
+                for _ in range(50):
+                    targets = (await cdp.send(method="Target.getTargets"))["targetInfos"]
+                    popup = next((t["targetId"] for t in targets if t.get("openerId") == opener), None)
+                    if popup:
+                        created.append(popup)
+                        break
+                    await asyncio.sleep(0.1)
+                assert popup, "the click opened no popup"
+                done, _ = await asyncio.wait({release}, timeout=3)
+                assert done, "the click never returned: the popup is still held at its first document"
+                await release
+                popup_session = (await cdp.send(
+                    method="Target.attachToTarget", params={"targetId": popup, "flatten": True},
+                ))["sessionId"]
+                for _ in range(50):
+                    if await evaluate(cdp, popup_session, "!!document.querySelector('#loaded')"):
+                        return await evaluate(cdp, session, "window.__returned === true")
+                    await asyncio.sleep(0.1)
+                raise AssertionError("the popup never loaded its page")
+            finally:
+                for target in reversed(created):
+                    with contextlib.suppress(Exception):
+                        await cdp.send(method="Target.closeTarget", params={"targetId": target})
+                supervisor.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await supervisor
+
+    assert asyncio.run(scenario()) is True

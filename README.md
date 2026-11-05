@@ -416,6 +416,12 @@ Monitor is specific to Claude Code. Agents on other harnesses can still be event
 
 Releases are tagged on `main` of this fork: bump `version` in `pyproject.toml`, commit, tag `vX.Y.Z`, push the branch and the tag, then install the tag (or a wheel built from it) on each machine. The `release` script and the PyPI publish workflow are upstream's and are not used here.
 
+Integrate local hotfixes and their regression tests into `main` before installing
+them, so later fork upgrades inherit the repair. Before building an installation
+wheel, run `uv run pytest tests/test_supervisor.py` from the exact source revision;
+its real-CDP popup-startup test must pass. Record the source commit and wheel hash
+with each local installation.
+
 ## Keeping up with upstream
 
 ```bash

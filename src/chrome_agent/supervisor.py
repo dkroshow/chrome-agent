@@ -123,36 +123,36 @@ def build_overlay_script(*, name: str, color: str, host_id: str) -> str:
     )
 
 
-async def _setup_session(cdp: CDPClient, session_id: str, source: str) -> None:
-    """Register the overlay on a page session: future docs + the current doc."""
-    try:
-        await cdp.send(method="Page.enable", session_id=session_id)
+async def _setup_page(
+    cdp: CDPClient, session_id: str, *, source: str | None, background_only: bool
+) -> None:
+    """Set up an attached page in order, then let it start.
+
+    Chrome holds a popup opened by ``window.open`` at its first empty document
+    until this session sends ``Runtime.runIfWaitingForDebugger`` -- although
+    auto-attach does not ask it to wait and the attach event says the page is
+    not waiting -- so the opener's click never returns and the popup stays
+    blank. Focus emulation and the future-document marker go in before the
+    release, so the popup's first document already has them. On a page that is
+    not waiting, the release does nothing.
+    """
+
+    async def send(method: str, params: dict | None = None) -> None:
+        try:
+            await cdp.send(method=method, params=params, session_id=session_id)
+        except Exception:
+            pass  # tab may close mid-setup; later steps, the release included, still run
+
+    if background_only:
+        await send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+    if source is not None:
+        await send("Page.enable")
         # Future documents: re-run on every navigation, in an isolated world.
-        await cdp.send(
-            method="Page.addScriptToEvaluateOnNewDocument",
-            params={"source": source, "worldName": ISOLATED_WORLD},
-            session_id=session_id,
-        )
+        await send("Page.addScriptToEvaluateOnNewDocument", {"source": source, "worldName": ISOLATED_WORLD})
+    await send("Runtime.runIfWaitingForDebugger")
+    if source is not None:
         # The already-loaded document needs a one-time injection.
-        await cdp.send(
-            method="Runtime.evaluate",
-            params={"expression": source},
-            session_id=session_id,
-        )
-    except Exception:
-        pass  # tab may close mid-setup; the guard keeps running for other tabs
-
-
-async def _keep_visible(cdp: CDPClient, session_id: str) -> None:
-    """Make a page see itself visible and focused while this session lives."""
-    try:
-        await cdp.send(
-            method="Emulation.setFocusEmulationEnabled",
-            params={"enabled": True},
-            session_id=session_id,
-        )
-    except Exception:
-        pass  # tab may close mid-setup
+        await send("Runtime.evaluate", {"expression": source})
 
 
 async def _supervise_connection(
@@ -182,10 +182,9 @@ async def _supervise_connection(
             if info.get("type") != "page" or not session_id or session_id in handled:
                 return
             handled.add(session_id)
-            if background_only:
-                loop.create_task(_keep_visible(cdp, session_id))
-            if border_source is not None:
-                loop.create_task(_setup_session(cdp, session_id, border_source))
+            loop.create_task(_setup_page(
+                cdp, session_id, source=border_source, background_only=background_only,
+            ))
 
         cdp.on(event="Target.attachedToTarget", callback=on_attached)
 
